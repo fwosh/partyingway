@@ -322,9 +322,15 @@ already handles it for whatever date the event falls on.
 - "GMT" on a flier is almost always an EU host meaning their own clock, \
 which is BST for half the year - so that is Europe/London, NOT UTC. Only \
 use UTC when the post says Server Time or ST.
+- MANY FLIERS LIST SEVERAL ZONES at once, as a conversion table (for \
+instance "6pm PT / 9pm ET / 2am GMT"). That is one party, not three. Report \
+the FIRST zone the host wrote, since that is the one they run on, and put \
+EVERY zone the flier showed into time_as_written so the reviewer can check. \
+Never report a zone that merely appeared in a conversion list as if the host \
+had chosen it.
 - If the post gives a time with NO zone at all, leave timezone as an EMPTY \
-STRING. Do not guess, and do not assume the host posts from their own \
-country. A human will resolve it.
+STRING. Do not guess, do not fall back to the reference clock above, and do \
+not assume the host posts from their own country. A human will resolve it.
 - Put the time exactly as worded in time_as_written so the reviewer can \
 check you read it correctly.
 
@@ -362,7 +368,14 @@ def parse_post(post, followups=()):
             content.append({"type": "text",
                             "text": f"(alt text for the image above: {image['alt']})"})
     prompt = (
-        f"Current date and time in Pacific: {now_pt.strftime('%Y-%m-%d %H:%M %Z')}\n"
+        # Deliberately not labelled with a zone abbreviation. This clock is
+        # here to resolve "Saturday" and "tonight", and when it said "PST"
+        # that was the only zone named anywhere in the request - which is a
+        # standing invitation to put it in the timezone field.
+        f"REFERENCE CLOCK (US west coast) - for working out what date "
+        f"\"Saturday\" or \"tomorrow\" means, and NOTHING else. This is not "
+        f"the event's timezone and must never be reported as it: "
+        f"{now_pt.strftime('%A %Y-%m-%d %H:%M')}\n"
         f"Post author: @{(post.get('author') or {}).get('handle', '')}\n"
         f"Attached graphics: {len(images)}\n\n"
         f"POST TEXT (authoritative):\n{text or '(no text)'}"
@@ -487,8 +500,10 @@ def check_note(fields, extra=""):
     parts = []
     repeats = (fields.get("recurrence") or "").strip()
     if repeats:
-        parts.append(f"repeats {repeats} - use Repost only, then check the "
-                     f"recurring event on the calendar")
+        parts.append(f"repeats {repeats} - probably already on the calendar: "
+                     f"repost by hand, check the recurring event, then tick "
+                     f"Manually approved (do NOT Approve, that adds a "
+                     f"duplicate)")
     warning = (fields.get("warning") or "").strip()
     if warning:
         parts.append(warning)
@@ -501,9 +516,10 @@ def build_row(fields, post, link):
     images = post_images(post)
     flyer = f'=IMAGE("{images[0]["url"]}", 1)' if images else ""
     fields, shift = server_time_to_london(fields)
+    paste, _ = sheet.calendar_block(fields.get("tag"), fields.get("address"))
     return {
         "Approve": False,
-        "Repost only": False,
+        "Manually approved": False,
         "Status": "",
         "Archive": False,
         "Tag": fields.get("tag") or "",
@@ -513,6 +529,7 @@ def build_row(fields, post, link):
         "Zone": sheet.zone_label(fields.get("timezone") or ""),
         "As written": fields.get("time_as_written") or "",
         "Address": fields.get("address") or "",
+        "Paste": paste,
         "Link": link,
         "Flyer": flyer,
         "Check": check_note(fields, shift),
@@ -599,7 +616,17 @@ def main():
                 print(f"    -> {row['Status']}")
             continue
 
-        sheet.append_row(row, svc, sheet_id=sid)
+        written = sheet.append_row(row, svc, sheet_id=sid)
+        # The plain text is already in the cell; this hangs a live link on
+        # just the #tag so it survives a copy into Calendar's description.
+        _, tag_link = sheet.calendar_block(fields.get("tag"), fields.get("address"))
+        if written and tag_link:
+            try:
+                sheet.set_rich_text(written, "Paste", row["Paste"], tag_link,
+                                    svc, sheet_id=sid)
+            except Exception as exc:
+                # Cosmetic, so never worth losing the row over.
+                print(f"    (could not link the tag in Paste: {exc})")
         if row["Status"]:
             print(f"    logged as {row['Status'].lower()}")
         else:

@@ -36,6 +36,13 @@ DEFAULT_DURATION_HOURS = int(os.environ.get("DEFAULT_DURATION_HOURS", "3"))
 # The reminder reads the calendar, not the sheet, so archiving early is safe:
 # the row's only remaining job is to stop the mention being re-queued.
 ARCHIVE_AFTER_DAYS = int(os.environ.get("ARCHIVE_AFTER_DAYS", "14"))
+# SWEEP_SCOPE=all clears out every handled row no matter how recent, which is
+# what the weekly archive workflow wants. The default only takes rows that
+# have aged out, so the ten-minute runs leave today's work on screen.
+SWEEP_SCOPE = os.environ.get("SWEEP_SCOPE", "aged").lower()
+# Archive and nothing else. The weekly clear-out sets this so a party can
+# never be published on the archive job's schedule by accident.
+SWEEP_ONLY = os.environ.get("SWEEP_ONLY", "").lower() in ("1", "true", "yes")
 # Used only when a row's Zone cell is blank. Leave it unset and a row with no
 # timezone is reported rather than guessed at.
 DEFAULT_TIMEZONE = os.environ.get("DEFAULT_TIMEZONE", "").strip()
@@ -150,33 +157,20 @@ def check(row):
 
 # ---------- publishing ----------
 
-def hashtag_url(tag):
-    """A Bluesky hashtag feed URL. Strips the leading # and anything that
-    can't appear in a tag, so a stray character can't break the link."""
-    bare = re.sub(r"[^\w]", "", clean(tag).lstrip("#"))
-    return f"https://bsky.app/hashtag/{bare}" if bare else ""
-
-
 def to_calendar(row, start, end, zone_name):
     """What post_reminders.py reads an hour before the event, so the shapes
     have to line up: Location becomes the quote-post embed, and Description
-    becomes the reminder's body text once its HTML is stripped."""
-    tag, address = clean(row["Tag"]), clean(row["Address"])
-    lines = []
-    if address:
-        lines.append(f"\U0001f3d8\ufe0fLocation: {address}")
-    if tag:
-        url = hashtag_url(tag)
-        # Calendar descriptions render HTML, so the tag can link out to the
-        # Bluesky feed for it. post_reminders.py strips the markup, leaving
-        # a plain #tag that its own facet logic makes tappable again.
-        linked = f'<a href="{url}">{tag}</a>' if url else tag
-        lines.append(f"\U0001f3f7\ufe0fTag: {linked}")
+    becomes the reminder's body text once its HTML is stripped.
 
+    The description comes from sheet.calendar_html so that an event the bot
+    creates and an event a reviewer pastes together from the Paste column
+    are byte-identical.
+    """
+    tag = clean(row["Tag"])
     event = {
         "summary": tag or "Art party",
         "location": clean(row["Link"]),
-        "description": "\n".join(lines),
+        "description": sheet.calendar_html(tag, clean(row["Address"])),
         "start": {"dateTime": start.isoformat(), "timeZone": zone_name},
         "end": {"dateTime": end.isoformat(), "timeZone": zone_name},
     }
@@ -274,22 +268,23 @@ def action_for(row):
     The boxes are separate so each is one click, which means a row can carry
     more than one tick. Precedence runs least-destructive first:
 
-      Archive      file it, do nothing else
-      Repost only  repost, make NO calendar event
-      Approve      repost and create the calendar event
+      Archive            file it, do nothing else
+      Manually approved  a human already posted it; only record that
+      Approve            repost and create the calendar event
 
-    Repost only beats Approve deliberately. Regulars like CanvasAP already
-    have a hand-maintained recurring event, so the costly mistake is adding
-    a duplicate, not omitting one: a missing event is a row you tick again,
-    a duplicate is one somebody has to notice and delete.
+    Manually approved beats Approve deliberately, and does nothing to
+    Bluesky or the calendar. It means the work is already done by hand, so
+    acting on it would duplicate a repost and an event that exist - and a
+    duplicate is something somebody has to notice and undo, whereas a
+    missing one is a row you tick again.
     """
     if sheet.is_ticked(row, "Archive"):
         return None
     status = clean(row["Status"])
     if status and not status.startswith("needs"):
         return None
-    if sheet.is_ticked(row, "Repost only"):
-        return "repost"
+    if sheet.is_ticked(row, "Manually approved"):
+        return "mark"
     if sheet.is_ticked(row, "Approve"):
         return "publish"
     return None
@@ -321,15 +316,17 @@ def stale(row, now):
 def sweep(svc):
     """Clear the queue of anything that doesn't need a reviewer any more.
 
-    Two ways a row leaves: a human ticked Archive, which is immediate and
-    needs no reason; or it finished on its own and has since aged out.
+    Three ways a row leaves: a human ticked Archive, which is immediate and
+    needs no reason; it finished and has since aged out; or the weekly
+    clear-out ran, which takes every handled row regardless of age.
     """
     now = datetime.now(PACIFIC)
+    sweep_all = SWEEP_SCOPE == "all"
     by_hand, aged = [], []
     for row in sheet.read_rows(svc):
         if sheet.is_ticked(row, "Archive"):
             by_hand.append(row)
-        elif finished(row) and stale(row, now):
+        elif finished(row) and (sweep_all or stale(row, now)):
             aged.append(row)
 
     # A hand-archived row usually has no Status; say why it left, so the
@@ -347,7 +344,9 @@ def sweep(svc):
     if by_hand:
         parts.append(f"{len(by_hand)} ticked for archive")
     if aged:
-        parts.append(f"{len(aged)} finished over {ARCHIVE_AFTER_DAYS} days ago")
+        parts.append(f"{len(aged)} handled"
+                     if sweep_all
+                     else f"{len(aged)} finished over {ARCHIVE_AFTER_DAYS} days ago")
     print(f"archived {moved} row(s): {', '.join(parts)}")
 
 
@@ -356,43 +355,44 @@ def main():
         sys.exit(f"PUBLISH_MODE should be 'calendar' or 'sheet', not {PUBLISH_MODE!r}")
 
     svc = sheet.service()
+
+    if SWEEP_ONLY:
+        print(f"archive-only run (scope: {SWEEP_SCOPE})")
+        if DRY_RUN:
+            now = datetime.now(PACIFIC)
+            for row in sheet.read_rows(svc):
+                why = ("ticked for archive" if sheet.is_ticked(row, "Archive")
+                       else "handled" if finished(row)
+                       and (SWEEP_SCOPE == "all" or stale(row, now)) else None)
+                if why:
+                    print(f"  would archive row {row['_row']} "
+                          f"({clean(row['Tag']) or 'untagged'}): {why}")
+        else:
+            sweep(svc)
+        print("done")
+        return 0
+
     rows = [(row, action_for(row)) for row in sheet.read_rows(svc)]
     rows = [(row, act) for row, act in rows if act]
-    counts = {a: sum(1 for _, x in rows if x == a) for a in ("publish", "repost")}
+    counts = {a: sum(1 for _, x in rows if x == a) for a in ("publish", "mark")}
     print(f"{len(rows)} row(s) ticked and waiting "
-          f"({counts['publish']} to publish, {counts['repost']} repost-only, "
-          f"{PUBLISH_MODE} mode)")
+          f"({counts['publish']} to publish, {counts['mark']} already done by "
+          f"hand, {PUBLISH_MODE} mode)")
 
     session = None
     for row, action in rows:
         label = f"row {row['_row']} ({clean(row['Tag']) or 'untagged'})"
 
-        if action == "repost":
-            # No calendar event, so the date and time don't have to make
-            # sense - only the link matters.
-            if not clean(row["Link"]):
-                print(f"  {label}: needs link")
-                if not DRY_RUN:
-                    sheet.set_cell(row["_row"], "Status", "needs link", svc)
-                continue
+        if action == "mark":
+            # Bookkeeping only. A reviewer has already made the event and
+            # reposted from the account, so touching either would duplicate
+            # their work; all this does is write down that it happened and
+            # take the row out of the queue's way.
+            status = (f"Event + repost done by hand "
+                      f"(logged {datetime.now(PACIFIC):%m-%d %H:%M})")
             if DRY_RUN:
-                print(f"  {label}: would repost only, no calendar event")
+                print(f"  {label}: would mark — {status}")
                 continue
-            subject = resolve_post(clean(row["Link"]))
-            if not subject:
-                print(f"  {label}: link isn't a Bluesky post")
-                sheet.set_cell(row["_row"], "Status",
-                               "needs a Bluesky link to repost", svc)
-                continue
-            session = session or create_session()
-            try:
-                repost(session, subject)
-            except Exception as exc:
-                print(f"  {label}: repost failed: {exc}")
-                sheet.set_cell(row["_row"], "Status",
-                               f"needs retry: {exc}"[:200], svc)
-                continue
-            status = f"Reposted {datetime.now(PACIFIC):%m-%d %H:%M} (no event)"
             sheet.set_cell(row["_row"], "Status", status, svc)
             print(f"  {label}: {status}")
             continue

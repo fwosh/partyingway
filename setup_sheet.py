@@ -39,15 +39,17 @@ SKIPPED = rgb("#F3F4F6")   # not an event: present, but quiet
 LINK = rgb("#2563EB")
 
 WIDTHS = {  # pixels, by column name
-    "Approve": 72, "Repost only": 76, "Status": 118, "Archive": 72,
+    "Approve": 72, "Manually approved": 96, "Status": 150, "Archive": 72,
     "Tag": 120, "Date": 100, "Start": 78, "End": 78, "Zone": 210,
-    "As written": 110, "Address": 240, "Link": 165, "Flyer": 240,
-    "Check": 230, "Source": 60, "Queued": 115,
+    "As written": 110, "Address": 240, "Paste": 300, "Link": 165,
+    "Flyer": 240, "Check": 230, "Source": 60, "Queued": 115,
 }
-CENTRED = ("Approve", "Repost only", "Archive", "Date", "Start", "End", "Queued")
+CENTRED = ("Approve", "Manually approved", "Archive", "Date", "Start", "End",
+           "Queued")
 # Column names that were called something else in an earlier layout. Used
 # only to recognise an existing sheet so its data doesn't get shifted.
-RENAMED_FROM = {"Start PT": "Start", "End PT": "End"}
+RENAMED_FROM = {"Start PT": "Start", "End PT": "End",
+                "Repost only": "Manually approved"}
 ROW_HEIGHT = int(os.environ.get("FLYER_ROW_HEIGHT", "240"))
 HEADER_HEIGHT = 44
 FROZEN_COLUMNS = 5              # the three actions, Status and Tag stay put
@@ -257,7 +259,7 @@ def main():
             "rule": {"condition": {"type": "BOOLEAN"}, "showCustomUi": True},
         }},
         {"setDataValidation": {
-            "range": column("Repost only"),
+            "range": column("Manually approved"),
             "rule": {"condition": {"type": "BOOLEAN"}, "showCustomUi": True},
         }},
         {"setDataValidation": {
@@ -364,7 +366,8 @@ def main():
     for index, ranges, formula, colour in [
         # Published first, so a finished row doesn't also light up amber.
         (0, [data],
-         f'=AND({HAS_DATA},REGEXMATCH({ref("Status")}&"","^(Posted|Reposted)"))',
+         f'=AND({HAS_DATA},OR({ref("Manually approved")}=TRUE,'
+         f'REGEXMATCH({ref("Status")}&"","^(Posted|Reposted|Event)")))',
          GREEN),
         # Not an art party: kept so the mention is never re-parsed, but
         # greyed so it doesn't read as work waiting to be done.

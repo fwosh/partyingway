@@ -21,22 +21,23 @@ ARCHIVE_TAB = os.environ.get("SHEET_ARCHIVE_TAB", "Archive")
 # Column order. The scripts address cells by these names, so if you rearrange
 # columns in the sheet, rearrange them here too (and re-run setup_sheet.py).
 COLUMNS = [
-    "Approve",      # A  checkbox: repost AND put it on the calendar
-    "Repost only",  # B  checkbox: repost, but make no calendar event
-    "Status",       # C  written back by publish.py
-    "Archive",      # D  checkbox: file it away, doing nothing else
-    "Tag",          # E
-    "Date",         # F  YYYY-MM-DD
-    "Start",        # G  HH:MM in the host's own timezone, NOT converted
-    "End",          # H  HH:MM, optional
-    "Zone",         # I  IANA zone those times are in
-    "As written",   # J  the time exactly as the post worded it
-    "Address",      # K  FFXIV location
-    "Link",         # L  the post being advertised
-    "Flyer",        # M  =IMAGE() so the graphic shows in the sheet
-    "Check",        # N  blank unless the parser hit a real problem
-    "Source",       # O  AT-URI, the dedupe key
-    "Queued",       # P
+    "Approve",            # A  checkbox: repost AND put it on the calendar
+    "Manually approved",  # B  checkbox: a human already did both, by hand
+    "Status",             # C  written back by publish.py
+    "Archive",            # D  checkbox: file it away, doing nothing else
+    "Tag",                # E
+    "Date",               # F  YYYY-MM-DD
+    "Start",              # G  HH:MM in the host's own timezone, NOT converted
+    "End",                # H  HH:MM, optional
+    "Zone",               # I  IANA zone those times are in
+    "As written",         # J  the time exactly as the post worded it
+    "Address",            # K  FFXIV location
+    "Paste",              # L  the calendar description, ready to copy
+    "Link",               # M  the post being advertised
+    "Flyer",              # N  =IMAGE() so the graphic shows in the sheet
+    "Check",              # O  blank unless the parser hit a real problem
+    "Source",             # P  AT-URI, the dedupe key
+    "Queued",             # Q
 ]
 INDEX = {name: i for i, name in enumerate(COLUMNS)}
 LAST_COL = chr(ord("A") + len(COLUMNS) - 1)
@@ -124,16 +125,20 @@ def append_row(values, svc=None, sheet_id=None):
             valueInputOption="USER_ENTERED",
             body={"values": [ordered]},
         ).execute()
-        return
+        return 2
 
     # Without a sheet id we can't insert, so fall back to appending.
-    svc.spreadsheets().values().append(
+    resp = svc.spreadsheets().values().append(
         spreadsheetId=spreadsheet_id(),
         range=f"{TAB}!A:{LAST_COL}",
         valueInputOption="USER_ENTERED",
         insertDataOption="INSERT_ROWS",
         body={"values": [ordered]},
     ).execute()
+    # "'Review queue'!A47:Q47" -> 47, so the caller can still style the row.
+    written = (resp.get("updates") or {}).get("updatedRange", "")
+    match = re.search(r"(\d+):", written) or re.search(r"(\d+)$", written)
+    return int(match.group(1)) if match else None
 
 
 def read_sources(svc=None):
@@ -214,6 +219,99 @@ def set_cell(row_number, column, value, svc=None):
 def is_ticked(row, column="Approve"):
     value = row.get(column)
     return value is True or str(value).strip().upper() == "TRUE"
+
+
+# --- the calendar description ----------------------------------------------
+# One builder, used three ways: publish.py sends it to Calendar as HTML, the
+# Paste column shows it as text a reviewer can copy, and post_reminders.py
+# reads it back off the event an hour before the party. Keeping it in one
+# place is what stops those three drifting apart.
+
+LOCATION_PREFIX = "\U0001f3d8️Location: "   # house emoji
+TAG_PREFIX = "\U0001f3f7️Tag: "             # label emoji
+
+
+def hashtag_url(tag):
+    """A Bluesky hashtag feed URL. Strips the leading # and anything that
+    can't appear in a tag, so a stray character can't break the link."""
+    bare = re.sub(r"[^\w]", "", str(tag or "").strip().lstrip("#"))
+    return f"https://bsky.app/hashtag/{bare}" if bare else ""
+
+
+def calendar_block(tag, address):
+    """The description as plain text, plus where the tag sits inside it.
+
+    Returns (text, link) where link is (start, end, url) for the #tag run,
+    or None. The offsets are what let the Paste cell carry a real hyperlink
+    on just the tag rather than on the whole cell.
+    """
+    tag, address = str(tag or "").strip(), str(address or "").strip()
+    lines, link = [], None
+    if address:
+        lines.append(LOCATION_PREFIX + address)
+    if tag:
+        # Offset of the tag within the finished string, so the caller can
+        # hang a link on exactly those characters.
+        before = sum(len(line) + 1 for line in lines) + len(TAG_PREFIX)
+        lines.append(TAG_PREFIX + tag)
+        url = hashtag_url(tag)
+        if url:
+            link = (before, before + len(tag), url)
+    return "\n".join(lines), link
+
+
+def calendar_html(tag, address):
+    """The same block with the tag as an anchor, for Calendar's description
+    field. post_reminders.py strips this markup back to a plain #tag, which
+    its own facet logic then makes tappable in the reminder post."""
+    text, link = calendar_block(tag, address)
+    if not link:
+        return text
+    start, end, url = link
+    return f'{text[:start]}<a href="{url}">{text[start:end]}</a>{text[end:]}'
+
+
+def set_rich_text(row_number, column, text, link, svc=None, sheet_id=None):
+    """Write a cell whose text carries a hyperlink on part of itself.
+
+    The values API can't express this - a HYPERLINK() formula would link the
+    whole cell, and we only want the #tag live - so it goes through
+    updateCells with textFormatRuns instead. A run with an empty format
+    closes the preceding one, which is why there are three.
+    """
+    svc = svc or service()
+    sheet_id = sheet_id if sheet_id is not None else tab_id(svc)
+
+    def utf16(index):
+        """Sheets counts run offsets in UTF-16 code units, Python in
+        characters. The two house and label emoji each take one character
+        more in UTF-16, so without this the link lands two characters
+        early and underlines "g: #Ourple" instead of the tag."""
+        return len(text[:index].encode("utf-16-le")) // 2
+
+    runs = []
+    if link:
+        start, end, url = link
+        if start:
+            runs.append({"startIndex": 0, "format": {}})
+        runs.append({"startIndex": utf16(start), "format": {"link": {"uri": url}}})
+        if end < len(text):
+            runs.append({"startIndex": utf16(end), "format": {}})
+
+    svc.spreadsheets().batchUpdate(
+        spreadsheetId=spreadsheet_id(),
+        body={"requests": [{"updateCells": {
+            "range": {"sheetId": sheet_id,
+                      "startRowIndex": row_number - 1, "endRowIndex": row_number,
+                      "startColumnIndex": INDEX[column],
+                      "endColumnIndex": INDEX[column] + 1},
+            "rows": [{"values": [{
+                "userEnteredValue": {"stringValue": text},
+                "textFormatRuns": runs,
+            }]}],
+            "fields": "userEnteredValue,textFormatRuns",
+        }}]},
+    ).execute()
 
 
 # --- timezones -------------------------------------------------------------

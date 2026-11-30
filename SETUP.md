@@ -228,16 +228,34 @@ hiccup, network). It retries by itself.
 | Tick | What happens |
 |---|---|
 | **Approve** | Reposts from partyingway AND creates the calendar event |
-| **Repost only** | Reposts, creates NO calendar event |
+| **Manually approved** | Nothing. Records that you already did both by hand |
 | **Archive** | Files the row away, does nothing else |
 
-**Repost only** is for regulars like CanvasAP and SeabunnyAP that already
-have a hand-maintained recurring event on the calendar. Approving one of
-those would put a duplicate alongside the recurring entry.
+**Manually approved** is the one to use for anything handled the usual way —
+reposting from the account and editing the calendar yourself. The bot touches
+neither Bluesky nor the calendar; it writes `Event + repost done by hand`
+with a timestamp and takes the row out of your way. The row turns green the
+moment you tick it, before the bot has run.
+
+That covers regulars like CanvasAP and SeabunnyAP, which already have a
+hand-maintained recurring event: **Approve** would add a duplicate alongside
+the recurring entry, so repost those by hand and tick Manually approved.
 
 If a row carries more than one tick, the least destructive wins: Archive,
-then Repost only, then Approve. A duplicate calendar event costs somebody a
-deletion; a missing one just means ticking the row again.
+then Manually approved, then Approve. A duplicate calendar event costs
+somebody a deletion; a missing one just means ticking the row again.
+
+**The Paste column** holds the event description ready to copy:
+
+```
+🏘️Location: Light, Odin, Lavender Beds, W7, P46
+🏷️Tag: #OurpleAP
+```
+
+The `#tag` in that cell is a live link to its Bluesky feed, so pasting the
+cell into a calendar event's description carries the link across. It is the
+same text the bot would write itself, so a hand-made event and an Approved
+one come out identical.
 
 **None of these undo anything.** Archive moves the row and nothing else — a
 repost that already went out stays up, and a calendar event that was already
@@ -246,7 +264,13 @@ created stays on the calendar. Remove those by hand.
 **To reject a submission**, leave every box unticked. It stays on the sheet
 and is never published.
 
-**To get it out of your view**, tick **Archive**. The row moves to the
+**Everything handled is cleared out weekly.** The archive workflow runs
+Sunday night and moves every row that has been Approved or Manually approved
+to the Archive tab, whatever its age. Rows still waiting on a reviewer stay
+put. Dedupe reads both tabs, so archiving never makes an old mention look
+new again.
+
+**To get it out of your view sooner**, tick **Archive**. The row moves to the
 Archive tab on the next publish run — no waiting, no reason needed. Use it
 for things you posted by hand, recurring parties you've already dealt with,
 or anything you don't want to look at again. Archive beats Approve: a row

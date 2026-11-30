@@ -1,0 +1,46 @@
+name: Weekly archive clear-out
+
+on:
+  schedule:
+    # Sunday evening Pacific (Monday 04:47 UTC). Off the hour because
+    # GitHub's scheduler is busiest at :00 and drops runs when it's loaded.
+    - cron: "47 4 * * 1"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "List what would be archived, without moving it"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: art-party-publish      # shares the publish lock: both edit the sheet
+  cancel-in-progress: false
+
+jobs:
+  archive:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Move every handled row to the Archive tab
+        env:
+          BSKY_HANDLE: ${{ secrets.BSKY_HANDLE }}
+          BSKY_APP_PASSWORD: ${{ secrets.BSKY_APP_PASSWORD }}
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          SHEET_ID: ${{ secrets.SHEET_ID }}
+          CALENDAR_ID: ${{ secrets.CALENDAR_ID }}
+          # Everything handled goes, not just rows that have aged out.
+          SWEEP_SCOPE: all
+          # Nothing is published here. Any row still ticked and unhandled is
+          # left for the ten-minute publish run, so a party can't go out on
+          # the archive job's schedule by accident.
+          SWEEP_ONLY: "true"
+          DRY_RUN: ${{ inputs.dry_run || 'false' }}
+        run: python publish.py
