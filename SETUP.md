@@ -259,6 +259,26 @@ same text the bot would write itself, so a hand-made event and an Approved
 one come out identical. Fixing a wrong address means editing this cell — and
 because Approve reads it too, the fix reaches the calendar.
 
+**The Create column** opens Google Calendar with the event already filled
+in — title, start and end, timezone, description and the Bluesky link as the
+location. You check what Calendar shows you and press **Save**. Nothing is
+created until you do, so a wrong row costs a closed tab.
+
+It is a formula, not a stored link, so correcting a Start or a Zone in the
+sheet rebuilds it. The cell stays empty until the row has a date, a start and
+a zone — a composer pre-filled with a guessed time is worse than no link,
+because there'd be no reason to doubt it.
+
+**Check the calendar dropdown the first time.** The link asks for the
+Partyingway calendar, but that parameter is undocumented and may be ignored,
+in which case Calendar quietly defaults to your personal one. If it does,
+switch it in the composer before saving. An event on the wrong calendar
+never reaches the Carrd site or the reminder bot. Set `CALENDAR_ID` before
+running `setup_sheet.py` for the link to ask for the right calendar at all.
+
+Times go over as local times plus a named timezone, never as UTC, so a party
+stays put across a clock change.
+
 **The datacenter is checked against the world.** World names are unique
 across every datacenter, so a flyer reading `Chaos, Odin` is simply wrong and
 gets corrected to `Light, Odin`, with a note in Check saying what changed:

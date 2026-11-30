@@ -41,11 +41,11 @@ LINK = rgb("#2563EB")
 WIDTHS = {  # pixels, by column name
     "Approve": 72, "Manually approved": 96, "Status": 150, "Archive": 72,
     "Tag": 120, "Date": 100, "Start": 78, "End": 78, "Zone": 210,
-    "As written": 110, "Paste": 320, "Link": 165,
+    "As written": 110, "Paste": 320, "Create": 96, "Link": 165,
     "Flyer": 240, "Check": 230, "Source": 60, "Queued": 115,
 }
 CENTRED = ("Approve", "Manually approved", "Archive", "Date", "Start", "End",
-           "Queued")
+           "Create", "Queued")
 # Column names that were called something else in an earlier layout. Used
 # only to recognise an existing sheet so its data doesn't get shifted.
 RENAMED_FROM = {"Start PT": "Start", "End PT": "End",
@@ -464,8 +464,25 @@ def main():
         spreadsheetId=sheet.spreadsheet_id(), body={"requests": requests},
     ).execute()
 
+    # Create links last, as formulas rather than values, so each one reads
+    # its own row and rebuilds if a reviewer corrects the time or the zone.
+    calendar_id = os.environ.get("CALENDAR_ID", "").strip()
+    if existing:
+        letter = chr(ord("A") + sheet.INDEX["Create"])
+        svc.spreadsheets().values().update(
+            spreadsheetId=sheet.spreadsheet_id(),
+            range=f"{sheet.TAB}!{letter}2:{letter}{1 + existing}",
+            valueInputOption="USER_ENTERED",
+            body={"values": [[sheet.create_link_formula(r, calendar_id)]
+                             for r in range(2, 2 + existing)]},
+        ).execute()
+
     print(f"'{sheet.TAB}' styled: {n} columns, checkboxes in A, "
           f"{existing} data row(s) resized.")
+    if not calendar_id:
+        print("note: CALENDAR_ID isn't set, so the Create links won't preselect\n"
+              "      the Partyingway calendar - the reviewer picks it in the\n"
+              "      composer. Set it and re-run to have it filled in.")
     print(f"https://docs.google.com/spreadsheets/d/{sheet.spreadsheet_id()}")
     return 0
 

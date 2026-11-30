@@ -32,11 +32,12 @@ COLUMNS = [
     "Zone",               # I  IANA zone those times are in
     "As written",         # J  the time exactly as the post worded it
     "Paste",              # K  the calendar description, ready to copy
-    "Link",               # L  the post being advertised
-    "Flyer",              # M  =IMAGE() so the graphic shows in the sheet
-    "Check",              # N  blank unless the parser hit a real problem
-    "Source",             # O  AT-URI, the dedupe key
-    "Queued",             # P
+    "Create",             # L  link that opens Calendar with the event filled in
+    "Link",               # M  the post being advertised
+    "Flyer",              # N  =IMAGE() so the graphic shows in the sheet
+    "Check",              # O  blank unless the parser hit a real problem
+    "Source",             # P  AT-URI, the dedupe key
+    "Queued",             # Q
 ]
 INDEX = {name: i for i, name in enumerate(COLUMNS)}
 LAST_COL = chr(ord("A") + len(COLUMNS) - 1)
@@ -423,6 +424,63 @@ def send(requests, svc=None, chunk=100):
             spreadsheetId=spreadsheet_id(),
             body={"requests": requests[i:i + chunk]},
         ).execute()
+
+
+# --- the "Create" link ------------------------------------------------------
+# Google Calendar takes a pre-filled event composer via a template URL. The
+# reviewer clicks, checks what Calendar shows them, and presses Save - so the
+# event is still made by a human, but without retyping anything.
+#
+# Deliberately a FORMULA rather than a URL computed in Python: it reads the
+# row's own cells, so fixing a wrong Zone or Start in the sheet rebuilds the
+# link. A URL written once at intake would quietly keep offering the old time.
+#
+# The timezone goes in ctz with LOCAL times. Supplying UTC timestamps AND ctz
+# is the documented way to get this wrong.
+CALENDAR_TEMPLATE = "https://calendar.google.com/calendar/render?action=TEMPLATE"
+
+
+def create_link_formula(row_number, calendar_id=""):
+    """The Create cell's formula for one row.
+
+    Blank unless the row has a date, a start and a zone, because a composer
+    pre-filled with a guessed time is worse than no link: the reviewer would
+    have no reason to doubt it.
+    """
+    r = row_number
+
+    def ref(name):
+        return f"${chr(ord('A') + INDEX[name])}{r}"
+
+    date, start, end = ref("Date"), ref("Start"), ref("End")
+    zone, paste, link, tag = ref("Zone"), ref("Paste"), ref("Link"), ref("Tag")
+
+    # End time: given, else three hours. Adding to the date serial means an
+    # evening party running past midnight rolls onto the next day by itself.
+    end_dt = f'{date}+IF({end}="",{start}+3/24,IF({end}>{start},{end},{end}+1))'
+    # "America/New_York (ET)" -> "America/New_York"
+    ctz = f'IFERROR(LEFT({zone},FIND(" (",{zone})-1),{zone}&"")'
+    # Same anchor Approve writes, so both routes produce the same event.
+    anchor = (f'SUBSTITUTE({paste},{tag},'
+              f'"<a href=""https://bsky.app/hashtag/"&MID({tag},2,99)&""">"'
+              f'&{tag}&"</a>")')
+    details = f'IF({tag}="",{paste}&"",{anchor})'
+
+    src = f'&"&src="&ENCODEURL("{calendar_id}")' if calendar_id else ""
+
+    return (
+        f'=IF(OR({date}="",{start}="",{zone}=""),"",HYPERLINK('
+        f'LET(s,{date}+{start},e,{end_dt},'
+        f'"{CALENDAR_TEMPLATE}"'
+        f'&"&text="&ENCODEURL({tag}&"")'
+        f'&"&dates="&TEXT(s,"yyyymmdd")&"T"&TEXT(s,"hhmmss")'
+        f'&"/"&TEXT(e,"yyyymmdd")&"T"&TEXT(e,"hhmmss")'
+        f'&"&ctz="&ENCODEURL({ctz})'
+        f'&"&details="&ENCODEURL({details})'
+        f'&"&location="&ENCODEURL({link}&"")'
+        f'{src}'
+        f'),"Create event"))'
+    )
 
 
 def set_rich_text(row_number, column, text, link, svc=None, sheet_id=None):

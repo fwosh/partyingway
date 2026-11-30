@@ -46,6 +46,9 @@ if IGNORE_SEEN and not DRY_RUN:
 PDS = "https://bsky.social"
 APPVIEW = "https://public.api.bsky.app"
 PACIFIC = ZoneInfo("America/Los_Angeles")
+# Only used to preselect the calendar in the Create link; publish.py reads
+# its own copy and actually needs it.
+CALENDAR_ID = os.environ.get("CALENDAR_ID", "").strip()
 
 
 # ---------- bluesky ----------
@@ -619,6 +622,11 @@ def main():
             continue
 
         written = sheet.append_row(row, svc, sheet_id=sid)
+        if written:
+            # A formula, not a URL: it reads this row's cells, so correcting
+            # a time or zone in the sheet rebuilds the link.
+            sheet.set_cell(written, "Create",
+                           sheet.create_link_formula(written, CALENDAR_ID), svc)
         # The plain text is already in the cell; this hangs a live link on
         # just the #tag so it survives a copy into Calendar's description.
         _, tag_link = sheet.calendar_block(

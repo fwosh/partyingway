@@ -52,6 +52,9 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           SHEET_ID: ${{ secrets.SHEET_ID }}
+          # Not used to touch the calendar here - only to preselect it in the
+          # Create link. Without it the link opens on whoever clicks it.
+          CALENDAR_ID: ${{ secrets.CALENDAR_ID }}
           DRY_RUN: ${{ inputs.dry_run }}
           LOOKBACK_HOURS: ${{ inputs.lookback_hours || '48' }}
           IGNORE_SEEN: ${{ inputs.ignore_seen }}
