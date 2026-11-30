@@ -54,7 +54,7 @@ PACIFIC = ZoneInfo("America/Los_Angeles")
 BSKY_POST_URL_RE = re.compile(
     r"https?://(?:www\.)?bsky\.app/profile/([^/\s]+)/post/([A-Za-z0-9._~-]+)"
 )
-REQUIRED = ("Tag", "Date", "Start", "Address", "Link")
+REQUIRED = ("Tag", "Date", "Start", "Paste", "Link")
 
 
 class RowProblem(Exception):
@@ -170,7 +170,10 @@ def to_calendar(row, start, end, zone_name):
     event = {
         "summary": tag or "Art party",
         "location": clean(row["Link"]),
-        "description": sheet.calendar_html(tag, clean(row["Address"])),
+        # Straight from the Paste cell, so an event the bot makes and one a
+        # reviewer pastes together are identical - and so a correction typed
+        # into the sheet reaches the calendar.
+        "description": sheet.link_tag_in(clean(row["Paste"]), tag),
         "start": {"dateTime": start.isoformat(), "timeZone": zone_name},
         "end": {"dateTime": end.isoformat(), "timeZone": zone_name},
     }
@@ -198,7 +201,7 @@ def to_responses_sheet(row, start, end, svc):
         "timestamp": datetime.now(PACIFIC).strftime("%m/%d/%Y %H:%M:%S"),
         "tag": clean(row["Tag"]),
         "link": clean(row["Link"]),
-        "address": clean(row["Address"]),
+        "address": sheet.address_from_block(row["Paste"]),
         # The old form collected Pacific, so convert for this path only.
         "date": start.astimezone(PACIFIC).strftime("%Y-%m-%d"),
         "start": start.astimezone(PACIFIC).strftime("%H:%M"),

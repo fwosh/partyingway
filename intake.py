@@ -489,7 +489,7 @@ def parse_clock(text):
         return None
 
 
-def check_note(fields, extra=""):
+def check_note(fields, *extras):
     """What the reviewer needs flagged, recurrence first.
 
     A repeating party usually already has a hand-maintained event on the
@@ -507,8 +507,7 @@ def check_note(fields, extra=""):
     warning = (fields.get("warning") or "").strip()
     if warning:
         parts.append(warning)
-    if extra:
-        parts.append(extra)
+    parts.extend(e for e in extras if e)
     return "; ".join(parts)
 
 
@@ -516,7 +515,11 @@ def build_row(fields, post, link):
     images = post_images(post)
     flyer = f'=IMAGE("{images[0]["url"]}", 1)' if images else ""
     fields, shift = server_time_to_london(fields)
-    paste, _ = sheet.calendar_block(fields.get("tag"), fields.get("address"))
+    # A flyer naming the wrong datacenter is a regular correction, and the
+    # world settles it outright, so fix it here rather than leaving it for
+    # a reviewer. check_note carries whatever was changed.
+    address, dc_note = sheet.check_datacenter(fields.get("address"))
+    paste, _ = sheet.calendar_block(fields.get("tag"), address)
     return {
         "Approve": False,
         "Manually approved": False,
@@ -528,11 +531,10 @@ def build_row(fields, post, link):
         "End": fields.get("end_local") or "",
         "Zone": sheet.zone_label(fields.get("timezone") or ""),
         "As written": fields.get("time_as_written") or "",
-        "Address": fields.get("address") or "",
         "Paste": paste,
         "Link": link,
         "Flyer": flyer,
-        "Check": check_note(fields, shift),
+        "Check": check_note(fields, shift, dc_note),
         "Source": post["uri"],
         "Queued": datetime.now(PACIFIC).strftime("%Y-%m-%d %H:%M"),
     }
@@ -619,7 +621,8 @@ def main():
         written = sheet.append_row(row, svc, sheet_id=sid)
         # The plain text is already in the cell; this hangs a live link on
         # just the #tag so it survives a copy into Calendar's description.
-        _, tag_link = sheet.calendar_block(fields.get("tag"), fields.get("address"))
+        _, tag_link = sheet.calendar_block(
+            fields.get("tag"), sheet.address_from_block(row["Paste"]))
         if written and tag_link:
             try:
                 sheet.set_rich_text(written, "Paste", row["Paste"], tag_link,

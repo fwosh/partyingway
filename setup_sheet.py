@@ -41,7 +41,7 @@ LINK = rgb("#2563EB")
 WIDTHS = {  # pixels, by column name
     "Approve": 72, "Manually approved": 96, "Status": 150, "Archive": 72,
     "Tag": 120, "Date": 100, "Start": 78, "End": 78, "Zone": 210,
-    "As written": 110, "Address": 240, "Paste": 300, "Link": 165,
+    "As written": 110, "Paste": 320, "Link": 165,
     "Flyer": 240, "Check": 230, "Source": 60, "Queued": 115,
 }
 CENTRED = ("Approve", "Manually approved", "Archive", "Date", "Start", "End",
@@ -80,13 +80,49 @@ def ensure_archive(svc, existing_titles):
     ).execute()
 
 
+def column_values(svc, index, rows=2000):
+    """Everything below the header in one column, by position."""
+    letter = chr(ord("A") + index)
+    resp = svc.spreadsheets().values().get(
+        spreadsheetId=sheet.spreadsheet_id(),
+        range=f"{sheet.TAB}!{letter}2:{letter}{rows}").execute()
+    return [(r[0] if r else "") for r in (resp.get("values") or [])]
+
+
+def check_address_was_carried_over(svc, header):
+    """Refuse to drop Address until its contents live in Paste.
+
+    Address moved inside the Paste block rather than being abandoned, so
+    deleting the column is only safe once backfill_paste.py has run. Losing
+    those addresses would mean reopening every flyer to retype them.
+    """
+    if "Address" not in header or "Paste" not in header:
+        return
+    addresses = column_values(svc, header.index("Address"))
+    pastes = column_values(svc, header.index("Paste"))
+    stranded = [i + 2 for i, value in enumerate(addresses)
+                if value.strip()
+                and not (pastes[i].strip() if i < len(pastes) else "")]
+    if stranded:
+        shown = ", ".join(str(r) for r in stranded[:8])
+        more = f" and {len(stranded) - 8} more" if len(stranded) > 8 else ""
+        sys.exit(
+            f"Not dropping the Address column yet: {len(stranded)} row(s) "
+            f"still have an address that hasn't been copied into Paste "
+            f"(row {shown}{more}).\n"
+            f"Run this first, then come back:\n"
+            f"    python backfill_paste.py --write"
+        )
+
+
 def migrate_columns(svc, sid):
     """Make an existing sheet's columns match sheet.COLUMNS.
 
     Renames are harmless - the header gets overwritten anyway. A genuinely
-    NEW column has to be inserted at its proper index, or every column after
-    it shifts and the rows already on the sheet silently misalign: Source
-    would stop matching, dedupe would break, and posts could be queued twice.
+    NEW column has to be inserted at its proper index, and a column that no
+    longer exists has to be deleted, or everything after it shifts and the
+    rows already on the sheet silently misalign: Source would stop matching,
+    dedupe would break, and posts could be queued twice.
     """
     resp = svc.spreadsheets().values().get(
         spreadsheetId=sheet.spreadsheet_id(),
@@ -96,6 +132,32 @@ def migrate_columns(svc, sid):
         return  # fresh sheet, nothing to preserve
 
     header = [RENAMED_FROM.get(name, name) for name in header]
+
+    # Deletions first, so the insert pass below sees final positions.
+    doomed = [(i, name) for i, name in enumerate(header)
+              if name and name not in sheet.COLUMNS]
+    if doomed:
+        check_address_was_carried_over(svc, header)
+        carrying = [(i, name) for i, name in doomed if any(
+            v.strip() for v in column_values(svc, i))]
+        if carrying and "--force" not in sys.argv:
+            names = ", ".join(name for _, name in carrying)
+            sys.exit(f"Column(s) to delete still hold data: {names}.\n"
+                     f"Re-run with --force once you're sure it's not needed.")
+        # Right to left, so each index is still valid when its turn comes.
+        svc.spreadsheets().batchUpdate(
+            spreadsheetId=sheet.spreadsheet_id(),
+            body={"requests": [
+                {"deleteDimension": {"range": {
+                    "sheetId": sid, "dimension": "COLUMNS",
+                    "startIndex": i, "endIndex": i + 1}}}
+                for i, _ in sorted(doomed, reverse=True)
+            ]}).execute()
+        for i, _ in sorted(doomed, reverse=True):
+            header.pop(i)
+        print(f"deleted {len(doomed)} column(s): "
+              f"{', '.join(name for _, name in doomed)}")
+
     requests = []
     for index, name in enumerate(sheet.COLUMNS):
         if index < len(header) and header[index] == name:
@@ -226,7 +288,7 @@ def main():
         {"repeatCell": {
             "range": {"sheetId": sid, "startRowIndex": 1,
                       "endRowIndex": STYLED_ROWS,
-                      "startColumnIndex": sheet.INDEX["Address"],
+                      "startColumnIndex": sheet.INDEX["Paste"],
                       "endColumnIndex": sheet.INDEX["Check"] + 1},
             "cell": {"userEnteredFormat": {"wrapStrategy": "WRAP"}},
             "fields": "userEnteredFormat.wrapStrategy",
@@ -379,9 +441,9 @@ def main():
         # No timezone means publish can't place the event on the calendar.
         (5, [column("Zone")], f'=AND({AWAITING},{ref("Zone")}="")', AMBER),
         # Empty, or lacking the comma-separated shape of an FFXIV address.
-        (6, [column("Address")],
-         f'=AND({AWAITING},OR({ref("Address")}="",'
-         f'LEN({ref("Address")})-LEN(SUBSTITUTE({ref("Address")},",",""))<3))',
+        (6, [column("Paste")],
+         f'=AND({AWAITING},OR({ref("Paste")}="",'
+         f'LEN({ref("Paste")})-LEN(SUBSTITUTE({ref("Paste")},",",""))<3))',
          AMBER),
         (7, [column("Check")], f'=AND({AWAITING},{ref("Check")}<>"")', AMBER),
     ]:

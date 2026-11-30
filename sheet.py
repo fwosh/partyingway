@@ -31,13 +31,12 @@ COLUMNS = [
     "End",                # H  HH:MM, optional
     "Zone",               # I  IANA zone those times are in
     "As written",         # J  the time exactly as the post worded it
-    "Address",            # K  FFXIV location
-    "Paste",              # L  the calendar description, ready to copy
-    "Link",               # M  the post being advertised
-    "Flyer",              # N  =IMAGE() so the graphic shows in the sheet
-    "Check",              # O  blank unless the parser hit a real problem
-    "Source",             # P  AT-URI, the dedupe key
-    "Queued",             # Q
+    "Paste",              # K  the calendar description, ready to copy
+    "Link",               # L  the post being advertised
+    "Flyer",              # M  =IMAGE() so the graphic shows in the sheet
+    "Check",              # N  blank unless the parser hit a real problem
+    "Source",             # O  AT-URI, the dedupe key
+    "Queued",             # P
 ]
 INDEX = {name: i for i, name in enumerate(COLUMNS)}
 LAST_COL = chr(ord("A") + len(COLUMNS) - 1)
@@ -221,6 +220,83 @@ def is_ticked(row, column="Approve"):
     return value is True or str(value).strip().upper() == "TRUE"
 
 
+# --- datacenters -----------------------------------------------------------
+# Every world and the datacenter it sits on, from the official world status
+# page. Worlds move between datacenters only when Square Enix reorganises
+# them, which has happened roughly twice in a decade, so this is about as
+# stable as game data gets - but check it against
+# https://na.finalfantasyxiv.com/lodestone/worldstatus/ if a world starts
+# reporting as unknown.
+#
+# World names are unique across every datacenter, which is what makes this
+# worth having: given a world, the datacenter is not a guess.
+WORLDS_BY_DC = {
+    # North America
+    "Aether": ["Adamantoise", "Cactuar", "Faerie", "Gilgamesh", "Jenova",
+               "Midgardsormr", "Sargatanas", "Siren"],
+    "Crystal": ["Balmung", "Brynhildr", "Coeurl", "Diabolos", "Goblin",
+                "Malboro", "Mateus", "Zalera"],
+    "Dynamis": ["Cuchulainn", "Golem", "Halicarnassus", "Kraken", "Maduin",
+                "Marilith", "Rafflesia", "Seraph"],
+    "Primal": ["Behemoth", "Excalibur", "Exodus", "Famfrit", "Hyperion",
+               "Lamia", "Leviathan", "Ultros"],
+    # Europe
+    "Chaos": ["Cerberus", "Louisoix", "Moogle", "Omega", "Phantom",
+              "Ragnarok", "Sagittarius", "Spriggan"],
+    "Light": ["Alpha", "Lich", "Odin", "Phoenix", "Raiden", "Shiva",
+              "Twintania", "Zodiark"],
+    # Oceania
+    "Materia": ["Bismarck", "Ravana", "Sephirot", "Sophia", "Zurvan"],
+    # Japan
+    "Elemental": ["Aegis", "Atomos", "Carbuncle", "Garuda", "Gungnir",
+                  "Kujata", "Tonberry", "Typhon"],
+    "Gaia": ["Alexander", "Bahamut", "Durandal", "Fenrir", "Ifrit", "Ridill",
+             "Tiamat", "Ultima"],
+    "Mana": ["Anima", "Asura", "Chocobo", "Hades", "Ixion", "Masamune",
+             "Pandaemonium", "Titan"],
+    "Meteor": ["Belias", "Mandragora", "Ramuh", "Shinryu", "Unicorn",
+               "Valefor", "Yojimbo", "Zeromus"],
+}
+DC_FOR_WORLD = {world.upper(): dc
+                for dc, worlds in WORLDS_BY_DC.items() for world in worlds}
+DATACENTERS = {dc.upper(): dc for dc in WORLDS_BY_DC}
+
+
+def check_datacenter(address):
+    """Correct the datacenter against the world named beside it.
+
+    Addresses are written "Datacenter, World, District, Ward, Plot", and
+    fliers get the first field wrong often enough that a human has been
+    fixing it by hand. The world decides the answer outright, so this is a
+    lookup, not a guess - but it still says what it changed, because a
+    silent correction is worse than a wrong one somebody can see.
+
+    Returns (address, note). The note is empty when nothing was wrong.
+    """
+    text = str(address or "").strip()
+    parts = [p.strip() for p in text.split(",")]
+    if len(parts) < 2 or not parts[0] or not parts[1]:
+        return text, ""
+
+    written_dc, world = parts[0], parts[1]
+    actual = DC_FOR_WORLD.get(world.upper())
+    if actual is None:
+        if written_dc.upper() in DATACENTERS:
+            return text, f"{world!r} isn't a world we know - check the spelling"
+        return text, ""
+
+    if written_dc.upper() == actual.upper():
+        return text, ""                       # already right
+
+    parts[0] = actual
+    corrected = ", ".join(parts)
+    if written_dc.upper() in DATACENTERS:
+        note = f"{world} is on {actual}, not {written_dc} - corrected"
+    else:
+        note = f"datacenter read as {written_dc!r}; {world} is on {actual}"
+    return corrected, note
+
+
 # --- the calendar description ----------------------------------------------
 # One builder, used three ways: publish.py sends it to Calendar as HTML, the
 # Paste column shows it as text a reviewer can copy, and post_reminders.py
@@ -260,33 +336,61 @@ def calendar_block(tag, address):
     return "\n".join(lines), link
 
 
-def calendar_html(tag, address):
-    """The same block with the tag as an anchor, for Calendar's description
-    field. post_reminders.py strips this markup back to a plain #tag, which
-    its own facet logic then makes tappable in the reminder post."""
-    text, link = calendar_block(tag, address)
-    if not link:
+def address_from_block(text):
+    """Pull the address back out of a Paste cell.
+
+    Paste is the only place the address lives now, so anything that needs it
+    on its own - the datacenter check, a rebuilt block - reads it from here.
+    """
+    for line in str(text or "").splitlines():
+        if line.startswith(LOCATION_PREFIX):
+            return line[len(LOCATION_PREFIX):].strip()
+    return ""
+
+
+def link_tag_in(text, tag):
+    """Wrap the #tag inside an existing block in an anchor, for Calendar.
+
+    Works on the Paste cell as it stands rather than rebuilding from parts,
+    so a reviewer who fixes a wrong address in the sheet gets their fix on
+    the calendar. post_reminders.py strips this markup back to a plain #tag,
+    which its own facet logic then makes tappable in the reminder post.
+    """
+    text, tag = str(text or ""), str(tag or "").strip()
+    url = hashtag_url(tag)
+    if not tag or not url or tag not in text:
         return text
-    start, end, url = link
-    return f'{text[:start]}<a href="{url}">{text[start:end]}</a>{text[end:]}'
+    return text.replace(tag, f'<a href="{url}">{tag}</a>', 1)
 
 
-def set_rich_text(row_number, column, text, link, svc=None, sheet_id=None):
-    """Write a cell whose text carries a hyperlink on part of itself.
+def calendar_html(tag, address):
+    """The block built from parts, with the tag as an anchor."""
+    text, _ = calendar_block(tag, address)
+    return link_tag_in(text, tag)
+
+
+def rich_text_request(row_number, column, text, link, sheet_id):
+    """One updateCells request for a cell with a hyperlink on part of itself.
 
     The values API can't express this - a HYPERLINK() formula would link the
     whole cell, and we only want the #tag live - so it goes through
     updateCells with textFormatRuns instead. A run with an empty format
-    closes the preceding one, which is why there are three.
-    """
-    svc = svc or service()
-    sheet_id = sheet_id if sheet_id is not None else tab_id(svc)
+    closes the preceding one, which is why there can be three.
 
+    Returned rather than sent so a backfill can batch hundreds of rows into
+    one call instead of one call per row.
+
+    column may be a name or a raw 0-based index. The index matters during a
+    migration: while a column is still on its way out, the sheet's real
+    layout and COLUMNS disagree, and writing by name would land a cell one
+    column off and overwrite its neighbour.
+    """
+    column_index = column if isinstance(column, int) else INDEX[column]
     def utf16(index):
         """Sheets counts run offsets in UTF-16 code units, Python in
-        characters. The two house and label emoji each take one character
-        more in UTF-16, so without this the link lands two characters
-        early and underlines "g: #Ourple" instead of the tag."""
+        characters. The house and label emoji each take one unit more in
+        UTF-16, so without this the link lands two characters early and
+        underlines "g: #Ourple" instead of the tag."""
         return len(text[:index].encode("utf-16-le")) // 2
 
     runs = []
@@ -298,20 +402,34 @@ def set_rich_text(row_number, column, text, link, svc=None, sheet_id=None):
         if end < len(text):
             runs.append({"startIndex": utf16(end), "format": {}})
 
-    svc.spreadsheets().batchUpdate(
-        spreadsheetId=spreadsheet_id(),
-        body={"requests": [{"updateCells": {
-            "range": {"sheetId": sheet_id,
-                      "startRowIndex": row_number - 1, "endRowIndex": row_number,
-                      "startColumnIndex": INDEX[column],
-                      "endColumnIndex": INDEX[column] + 1},
-            "rows": [{"values": [{
-                "userEnteredValue": {"stringValue": text},
-                "textFormatRuns": runs,
-            }]}],
-            "fields": "userEnteredValue,textFormatRuns",
-        }}]},
-    ).execute()
+    return {"updateCells": {
+        "range": {"sheetId": sheet_id,
+                  "startRowIndex": row_number - 1, "endRowIndex": row_number,
+                  "startColumnIndex": column_index,
+                  "endColumnIndex": column_index + 1},
+        "rows": [{"values": [{
+            "userEnteredValue": {"stringValue": text},
+            "textFormatRuns": runs,
+        }]}],
+        "fields": "userEnteredValue,textFormatRuns",
+    }}
+
+
+def send(requests, svc=None, chunk=100):
+    """Push updateCells-style requests, in batches small enough to be safe."""
+    svc = svc or service()
+    for i in range(0, len(requests), chunk):
+        svc.spreadsheets().batchUpdate(
+            spreadsheetId=spreadsheet_id(),
+            body={"requests": requests[i:i + chunk]},
+        ).execute()
+
+
+def set_rich_text(row_number, column, text, link, svc=None, sheet_id=None):
+    """Write a single cell with a partial hyperlink."""
+    svc = svc or service()
+    sheet_id = sheet_id if sheet_id is not None else tab_id(svc)
+    send([rich_text_request(row_number, column, text, link, sheet_id)], svc)
 
 
 # --- timezones -------------------------------------------------------------

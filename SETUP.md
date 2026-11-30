@@ -245,7 +245,8 @@ If a row carries more than one tick, the least destructive wins: Archive,
 then Manually approved, then Approve. A duplicate calendar event costs
 somebody a deletion; a missing one just means ticking the row again.
 
-**The Paste column** holds the event description ready to copy:
+**The Paste column** holds the event description ready to copy, and is the
+only place the address lives now — there's no separate Address column:
 
 ```
 🏘️Location: Light, Odin, Lavender Beds, W7, P46
@@ -255,7 +256,19 @@ somebody a deletion; a missing one just means ticking the row again.
 The `#tag` in that cell is a live link to its Bluesky feed, so pasting the
 cell into a calendar event's description carries the link across. It is the
 same text the bot would write itself, so a hand-made event and an Approved
-one come out identical.
+one come out identical. Fixing a wrong address means editing this cell — and
+because Approve reads it too, the fix reaches the calendar.
+
+**The datacenter is checked against the world.** World names are unique
+across every datacenter, so a flyer reading `Chaos, Odin` is simply wrong and
+gets corrected to `Light, Odin`, with a note in Check saying what changed:
+
+> `Odin is on Light, not Chaos - corrected`
+
+A world that isn't in the list at all is flagged rather than changed, since
+that usually means a typo. The table is in `sheet.py` as `WORLDS_BY_DC`; if
+Square Enix ever reshuffles worlds, that's the one place to update, against
+<https://na.finalfantasyxiv.com/lodestone/worldstatus/>.
 
 **None of these undo anything.** Archive moves the row and nothing else — a
 repost that already went out stays up, and a calendar event that was already
