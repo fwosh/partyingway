@@ -163,8 +163,51 @@ def read_sources(svc=None):
     return found
 
 
+def archived_sources(svc=None):
+    """Sources already on the archive tab."""
+    svc = svc or service()
+    letter = chr(ord("A") + INDEX["Source"])
+    try:
+        resp = svc.spreadsheets().values().get(
+            spreadsheetId=spreadsheet_id(),
+            range=f"{ARCHIVE_TAB}!{letter}2:{letter}").execute()
+    except Exception:
+        return set()
+    return {row[0] for row in resp.get("values", []) if row and row[0]}
+
+
+def spare_row_request(svc, sheet_id, deleting):
+    """A request adding a blank row, when the deletions would empty the tab.
+
+    Sheets refuses to leave a tab with no rows below the frozen header, and
+    rejects the WHOLE batch if the last deletion would - which is how a
+    perfectly ordinary week (everything handled, nothing outstanding) took
+    the archive job down. One throwaway row keeps the delete legal.
+    """
+    resp = svc.spreadsheets().get(
+        spreadsheetId=spreadsheet_id(),
+        fields="sheets(properties(sheetId,gridProperties))").execute()
+    grid = next((s["properties"]["gridProperties"]
+                 for s in resp.get("sheets", [])
+                 if s["properties"]["sheetId"] == sheet_id), None)
+    if grid is None:
+        return None
+    spare = grid.get("rowCount", 0) - grid.get("frozenRowCount", 0) - deleting
+    if spare > 0:
+        return None
+    return {"appendDimension": {
+        "sheetId": sheet_id, "dimension": "ROWS",
+        "length": 1 - spare,
+    }}
+
+
 def move_to_archive(row_numbers, svc=None, sheet_id=None):
     """Move whole rows out of the queue, preserving their =IMAGE() formulas.
+
+    Copy first, delete second: a duplicate can be cleaned up, a row deleted
+    before it was copied is gone. Rows already on the archive tab are copied
+    again - they're skipped - so a run that copied but failed to delete can
+    simply be run again.
 
     Rows are deleted bottom-up: deleting row 5 first would shift every row
     below it and the later deletions would hit the wrong ones.
@@ -173,6 +216,8 @@ def move_to_archive(row_numbers, svc=None, sheet_id=None):
         return 0
     svc = svc or service()
     rows = sorted(set(row_numbers))
+    source_at = INDEX["Source"]
+    create_at = INDEX["Create"]
 
     values = []
     for number in rows:
@@ -182,25 +227,40 @@ def move_to_archive(row_numbers, svc=None, sheet_id=None):
             valueRenderOption="FORMULA",  # keep =IMAGE(), don't flatten it
         ).execute()
         got = resp.get("values", [[]])
-        values.append((got[0] if got else []) + [""] * len(COLUMNS))
+        row = ((got[0] if got else []) + [""] * len(COLUMNS))[:len(COLUMNS)]
+        # The Create formula points at its own row number, so it means
+        # nothing once the row moves. Drop it rather than archive a #VALUE!.
+        row[create_at] = ""
+        values.append(row)
 
-    svc.spreadsheets().values().append(
-        spreadsheetId=spreadsheet_id(),
-        range=f"{ARCHIVE_TAB}!A:{LAST_COL}",
-        valueInputOption="USER_ENTERED",
-        insertDataOption="INSERT_ROWS",
-        body={"values": [v[:len(COLUMNS)] for v in values]},
-    ).execute()
+    already = archived_sources(svc)
+    fresh = [v for v in values if not v[source_at] or v[source_at] not in already]
+    if fresh:
+        svc.spreadsheets().values().append(
+            spreadsheetId=spreadsheet_id(),
+            range=f"{ARCHIVE_TAB}!A:{LAST_COL}",
+            valueInputOption="USER_ENTERED",
+            insertDataOption="INSERT_ROWS",
+            body={"values": fresh},
+        ).execute()
+    if len(fresh) < len(values):
+        print(f"    ({len(values) - len(fresh)} already in the archive from an "
+              f"earlier run, not copied again)")
 
     if sheet_id is not None:
+        requests = []
+        spare = spare_row_request(svc, sheet_id, len(rows))
+        if spare:
+            requests.append(spare)
+        requests += [
+            {"deleteDimension": {"range": {
+                "sheetId": sheet_id, "dimension": "ROWS",
+                "startIndex": number - 1, "endIndex": number}}}
+            for number in reversed(rows)
+        ]
         svc.spreadsheets().batchUpdate(
             spreadsheetId=spreadsheet_id(),
-            body={"requests": [
-                {"deleteDimension": {"range": {
-                    "sheetId": sheet_id, "dimension": "ROWS",
-                    "startIndex": number - 1, "endIndex": number}}}
-                for number in reversed(rows)
-            ]},
+            body={"requests": requests},
         ).execute()
     return len(rows)
 
@@ -438,6 +498,39 @@ def send(requests, svc=None, chunk=100):
 # The timezone goes in ctz with LOCAL times. Supplying UTC timestamps AND ctz
 # is the documented way to get this wrong.
 CALENDAR_TEMPLATE = "https://calendar.google.com/calendar/render?action=TEMPLATE"
+
+
+SRC_RE = re.compile(r'&src="&ENCODEURL\("([^"]+)"\)')
+
+
+def calendar_id(svc=None):
+    """Which calendar the Create links should open on.
+
+    Environment first, then whatever the Create formulas already on the sheet
+    are using. The fallback matters because the id is baked into each cell
+    when it's written: anyone re-running setup_sheet.py without CALENDAR_ID
+    set would otherwise rewrite every link to open on their own calendar,
+    and nothing would look wrong until an event went missing.
+
+    Reviewers need none of this. They click a finished cell.
+    """
+    from_env = os.environ.get("CALENDAR_ID", "").strip()
+    if from_env:
+        return from_env
+    try:
+        svc = svc or service()
+        letter = chr(ord("A") + INDEX["Create"])
+        resp = svc.spreadsheets().values().get(
+            spreadsheetId=spreadsheet_id(),
+            range=f"{TAB}!{letter}2:{letter}200",
+            valueRenderOption="FORMULA").execute()
+        for row in (resp.get("values") or []):
+            found = SRC_RE.search(str(row[0] if row else ""))
+            if found:
+                return found.group(1)
+    except Exception:
+        pass            # no sheet, no column, no permission - caller decides
+    return ""
 
 
 def create_link_formula(row_number, calendar_id=""):
